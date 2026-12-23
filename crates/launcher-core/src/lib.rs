@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 pub const USER_AGENT: &str =
-    "ChickentheDev/Portal-Launcher/0.1.0 (https://github.com/ChickentheDev/Portal-Launcher)";
+    "ChickentheDev/Portal-Launcher/0.1.1 (https://github.com/ChickentheDev/Portal-Launcher)";
 
 pub const LAUNCHER_NAME: &str = "Portal Launcher";
 pub const LAUNCHER_VERSION: &str = env!("CARGO_PKG_VERSION");

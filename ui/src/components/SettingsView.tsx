@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { JavaRuntimeInfo, PublicSettings } from "../types";
+import {
+  THEME_OPTIONS,
+  loadThemePreference,
+  setThemePreference,
+  systemPrefersDark,
+  type ThemePreference,
+} from "../theme";
 
 interface Props {
   settings: PublicSettings | null;
@@ -18,6 +25,28 @@ export function SettingsView({ settings, onUpdated }: Props) {
   const [detecting, setDetecting] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [theme, setTheme] = useState<ThemePreference>(() => loadThemePreference());
+  const [systemDark, setSystemDark] = useState(() => systemPrefersDark());
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => setSystemDark(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  function handleTheme(next: ThemePreference) {
+    setThemePreference(next);
+    setTheme(next);
+  }
+
+  const themeHint =
+    theme === "system"
+      ? `Following your system appearance (currently ${systemDark ? "Dark" : "White"}).`
+      : theme === "light"
+        ? "Always use the White theme."
+        : "Always use the Dark theme.";
 
   useEffect(() => {
     if (settings) {
@@ -78,6 +107,34 @@ export function SettingsView({ settings, onUpdated }: Props) {
 
       {error && <div className="error-box">{error}</div>}
       {savedMsg && <div className="notice-box">{savedMsg}</div>}
+
+      <div className="card" style={{ marginBottom: 16 }}>
+        <div className="row space-between">
+          <h3 id="appearance-heading">Appearance</h3>
+          <div
+            className="segmented"
+            role="radiogroup"
+            aria-labelledby="appearance-heading"
+          >
+            {THEME_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                role="radio"
+                aria-checked={theme === opt.value}
+                className={`segmented-btn ${theme === opt.value ? "active" : ""}`}
+                onClick={() => handleTheme(opt.value)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+          Choose Dark, White, or System. Changes apply immediately and are
+          remembered between launches. {themeHint}
+        </p>
+      </div>
 
       <form onSubmit={handleSave}>
         <div className="card" style={{ marginBottom: 16 }}>

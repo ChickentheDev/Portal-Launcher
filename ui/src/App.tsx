@@ -156,7 +156,7 @@ export default function App() {
               {activeAccount ? activeAccount.username : "None"}
             </strong>
           </div>
-          <div style={{ marginTop: 4 }}>v0.1.0 ALPHA</div>
+          <div style={{ marginTop: 4 }}>v0.1.1 ALPHA</div>
         </div>
       </aside>
 

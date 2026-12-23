@@ -1,12 +1,14 @@
-# Portal Launcher (v0.1.0 ALPHA)
+# Portal Launcher (v0.1.1 ALPHA)
 
 Lightweight Minecraft Java Edition launcher built with **Rust**, **Tauri v2**, and **React (TypeScript + Vite)**, supporting **Linux** and **macOS**.
 
 > **Disclaimer:** Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.
 
-## Latest Update — v0.1.0 ALPHA (Dec 23, 2026)
+## Latest Update — v0.1.1 ALPHA (Dec 23, 2026)
 
-Initial alpha release of Portal Launcher with a testable `launcher-core` Rust library, Tauri v2 desktop shell, and functional React UI ready for visual polish.
+Added appearance theme settings: a new **Appearance** section at the top of **Settings** lets you choose **Dark**, **White**, or **System** (the default). The theme applies immediately, is remembered between launches, and System follows your OS light/dark mode live.
+
+Previously (v0.1.0 ALPHA): initial alpha release of Portal Launcher with a testable `launcher-core` Rust library, Tauri v2 desktop shell, and functional React UI ready for visual polish.
 
 ## Features
 
@@ -24,6 +26,7 @@ Initial alpha release of Portal Launcher with a testable `launcher-core` Rust li
   - **CurseForge:** Search and install mods via `api.curseforge.com` when a user-supplied API key is configured. Respects files where `downloadUrl` is `null` by displaying *"author disallows third-party download"* with a direct CurseForge link.
   - **Installed Mods:** List, enable/disable (via `.disabled` suffix rename), and remove installed mods.
   - **Modpacks:** Core support for importing Modrinth `.mrpack` archives.
+- **Appearance Themes:** Settings → Appearance offers **Dark**, **White**, and **System**. System follows the OS appearance and updates live when it changes; your choice is saved and applied before the window paints, so there is no flash of the wrong theme.
 - **Live Game Logs & Process Control:** Streams JVM `stdout`/`stderr` directly to the UI with a one-click **Kill Process** button.
 
 ## Platforms
@@ -91,7 +94,7 @@ Microsoft sign-in for Minecraft Java Edition requires:
 
 The full Microsoft OAuth device-code → Xbox Live → XSTS → Minecraft Services flow is scaffolded in `crates/launcher-core/src/auth.rs` behind an optional `msClientId` setting (empty by default). Until an approved Azure Client ID is configured, the **Sign in with Microsoft** button is disabled and you can create and switch between offline profiles (using deterministic Minecraft offline UUID v3).
 
-## Known Limitations (v0.1.0 ALPHA)
+## Known Limitations (v0.1.1 ALPHA)
 
 - Microsoft account sign-in requires an approved Azure AD Client ID (offline profiles work today).
 - NeoForge and Forge installation relies on running the official installer JAR headlessly with `--installClient`, which can take ~30–60 seconds on first install.
@@ -100,6 +103,7 @@ The full Microsoft OAuth device-code → Xbox Live → XSTS → Minecraft Servic
 
 ## Changelog
 
+- **v0.1.1 ALPHA (Dec 23, 2026):** Appearance settings with Dark / White / System themes, persisted across restarts and following the OS theme when set to System. See [CHANGELOG.md](CHANGELOG.md).
 - **v0.1.0 ALPHA (Dec 23, 2026):** Initial Rust + Tauri v2 + React launcher with Vanilla, Fabric, Quilt, NeoForge, Forge, Modrinth, CurseForge, automatic Mojang Java runtimes, offline accounts, and live log streaming. See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
