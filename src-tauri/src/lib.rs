@@ -12,8 +12,8 @@ use launcher_core::loaders::{
     list_loader_versions, resolve_and_merge_loader, LoaderVersionInfo, ModLoader,
 };
 use launcher_core::manifest::{
-    ensure_version_installed, fetch_version_detail, fetch_version_manifest, Platform,
-    VersionManifest,
+    ensure_version_installed, fetch_version_detail, fetch_version_manifest_cached, Platform,
+    VersionManifest, MANIFEST_CACHE_TTL,
 };
 use launcher_core::mods::{
     get_curseforge_files, get_modrinth_versions, import_mrpack, install_curseforge_file,
@@ -69,8 +69,20 @@ fn map_err(e: launcher_core::LauncherError) -> String {
 }
 
 #[tauri::command]
-async fn get_version_manifest() -> Result<VersionManifest, String> {
-    fetch_version_manifest().await.map_err(map_err)
+async fn get_version_manifest(state: State<'_, AppState>) -> Result<VersionManifest, String> {
+    fetch_version_manifest_cached(&state.paths, MANIFEST_CACHE_TTL)
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+async fn cmd_set_window_background(window: tauri::Window, theme: String) -> Result<(), String> {
+    let color = if theme == "light" {
+        tauri::window::Color(245, 245, 245, 255)
+    } else {
+        tauri::window::Color(11, 11, 11, 255)
+    };
+    window.set_background_color(Some(color)).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -575,6 +587,7 @@ pub fn run() {
             cmd_get_mod_versions,
             cmd_install_mod,
             cmd_import_mrpack,
+            cmd_set_window_background,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Portal Launcher");

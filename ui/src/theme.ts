@@ -3,6 +3,8 @@
 // resolved theme ("dark" | "light") is written to <html data-theme="...">.
 // ui/public/theme-init.js applies the same logic before first paint; keep both in sync.
 
+import { invoke } from "@tauri-apps/api/core";
+
 export type ThemePreference = "dark" | "light" | "system";
 export type ResolvedTheme = "dark" | "light";
 
@@ -37,7 +39,7 @@ function safeLocalStorage(): Storage | null {
   try {
     return typeof localStorage !== "undefined" ? localStorage : null;
   } catch {
-    return null; // storage disabled
+    return null;
   }
 }
 
@@ -65,7 +67,20 @@ export function saveThemePreference(
 export function systemPrefersDark(): boolean {
   return typeof window !== "undefined" && typeof window.matchMedia === "function"
     ? window.matchMedia(DARK_QUERY).matches
-    : true; // previous default look was dark
+    : true;
+}
+
+function syncNativeWindowBackground(theme: ResolvedTheme): void {
+  try {
+    if (
+      typeof window !== "undefined" &&
+      "__TAURI_INTERNALS__" in window
+    ) {
+      void invoke("cmd_set_window_background", { theme }).catch(() => {});
+    }
+  } catch {
+    // Ignore outside Tauri runtime (tests / browser preview).
+  }
 }
 
 export function applyResolvedTheme(
@@ -74,6 +89,7 @@ export function applyResolvedTheme(
 ): void {
   root.setAttribute("data-theme", theme);
   root.style.colorScheme = theme;
+  syncNativeWindowBackground(theme);
 }
 
 export function applyThemePreference(pref: ThemePreference): ResolvedTheme {
@@ -102,7 +118,6 @@ export function initTheme(): () => void {
   const onChange = () => {
     if (loadThemePreference() === "system") applyThemePreference("system");
   };
-  // Another window changing the preference.
   const onStorage = (e: StorageEvent) => {
     if (e.key === THEME_STORAGE_KEY || e.key === null) {
       applyThemePreference(loadThemePreference());

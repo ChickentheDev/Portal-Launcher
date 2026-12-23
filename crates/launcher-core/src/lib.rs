@@ -10,10 +10,12 @@ pub mod progress;
 
 use sha1::{Digest, Sha1};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
 use thiserror::Error;
 
 pub const USER_AGENT: &str =
-    "ChickentheDev/Portal-Launcher/0.1.1 (https://github.com/ChickentheDev/Portal-Launcher)";
+    "ChickentheDev/Portal-Launcher/0.1.2 (https://github.com/ChickentheDev/Portal-Launcher)";
 
 pub const LAUNCHER_NAME: &str = "Portal Launcher";
 pub const LAUNCHER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -122,11 +124,29 @@ impl LauncherPaths {
     }
 }
 
+static SHARED_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+/// Returns a process-wide shared reqwest Client with connection pooling.
 pub fn http_client() -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
+    if let Some(client) = SHARED_HTTP_CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let built = reqwest::Client::builder()
         .user_agent(USER_AGENT)
-        .timeout(std::time::Duration::from_secs(120))
-        .build()?)
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(120))
+        .pool_max_idle_per_host(16)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(60))
+        .build()?;
+    Ok(SHARED_HTTP_CLIENT.get_or_init(|| built).clone())
+}
+
+/// Computes SHA-1 of a file on Tokio's blocking pool so async workers are never stalled.
+pub async fn sha1_file_async(path: PathBuf) -> Result<String> {
+    tokio::task::spawn_blocking(move || sha1_file(&path))
+        .await
+        .map_err(|e| LauncherError::Launch(format!("SHA-1 task panicked: {e}")))?
 }
 
 pub fn sha1_file(path: &Path) -> Result<String> {
@@ -149,9 +169,9 @@ pub async fn download_file_verified(
     dest: &Path,
     expected_sha1: Option<&str>,
 ) -> Result<()> {
-    if dest.exists() {
+    if tokio::fs::try_exists(dest).await.unwrap_or(false) {
         if let Some(expected) = expected_sha1 {
-            if let Ok(actual) = sha1_file(dest) {
+            if let Ok(actual) = sha1_file_async(dest.to_path_buf()).await {
                 if actual.eq_ignore_ascii_case(expected) {
                     return Ok(());
                 }
@@ -169,7 +189,14 @@ pub async fn download_file_verified(
     let bytes = resp.bytes().await?;
 
     if let Some(expected) = expected_sha1 {
-        let actual = sha1_bytes(&bytes);
+        let actual = if bytes.len() > 64 * 1024 {
+            let buf = bytes.clone();
+            tokio::task::spawn_blocking(move || sha1_bytes(&buf))
+                .await
+                .map_err(|e| LauncherError::Launch(format!("SHA-1 task panicked: {e}")))?
+        } else {
+            sha1_bytes(&bytes)
+        };
         if !actual.eq_ignore_ascii_case(expected) {
             return Err(LauncherError::ChecksumMismatch {
                 path: dest.display().to_string(),

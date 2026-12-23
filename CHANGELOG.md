@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.1.2 ALPHA — Dec 23, 2026
+
+- **Modrinth-style UI redesign with true neutral black & orange palette:**
+  - Switched the dark theme to true neutral blacks and greys with zero blue tint (`#0b0b0b` background, `#141414` surface, `#1c1c1c` raised, `#262626` buttons, `#2b2b2b` borders) and paired it with a vibrant orange accent (`#ff7a1a`, hover `#ff8f3d`, pressed `#e86a0f`) with high-contrast dark text on orange buttons.
+  - Updated the White (light) theme to neutral whites and greys (zero blue tint) with the same orange accent.
+  - Added a slim 68px left icon rail (Instances, Browse Mods, Accounts, Settings, quick `+` button, `v0.1.2` label) and a 58px top bar with breadcrumbs and active account pill.
+  - Redesigned Instances into large rounded cards (`16px` radius) with loader avatars, badges, search + loader filter pills, and orange Play pill buttons.
+  - Added a standalone **Browse Mods** view with Modrinth / CurseForge source pills, debounced search, loader/instance selectors, and Modrinth-style result rows.
+  - Redesigned **Instance Detail** with a header card and **Content / Logs / Settings** pill tabs, toggle switches for installed mods, and custom inline SVG icons (zero CSS blur / `backdrop-filter`).
+  - Synced the native Tauri window background color with the active Dark / White theme (`cmd_set_window_background`) so White mode avoids flashing a dark frame edge.
+- **UI & Rust performance optimizations:**
+  - Lazy-loaded heavy UI views (`React.lazy` + `Suspense`), reducing initial JS chunk size from 172.07 kB to 165.22 kB while splitting 5 route/modal chunks.
+  - Memoized list rows, debounced mod search (300 ms), throttled download progress updates to ~10/s with rAF alignment, and replaced unbounded log arrays with a 5,000-line `LogRingBuffer` + rAF batching.
+  - Added `loading="lazy"` + explicit dimensions on mod icons and in-memory caching for the version manifest and loader version lists.
+  - Reused a single process-wide pooled `reqwest::Client`, added a 30-minute disk cache with TTL (and stale fallback) for Mojang's `version_manifest_v2.json`, moved SHA-1 hashing and ZIP extractions (legacy natives + `.mrpack`) onto `tokio::task::spawn_blocking`, and parallelized `.mrpack` file downloads with a bounded semaphore (8).
+  - Optimized Cargo `[profile.release]` (`opt-level = "s"`, `lto = true`, `codegen-units = 1`, `strip = true`, `panic = "abort"`), cutting the Linux release binary from 9.75 MiB (10.22 MB) to 5.80 MiB (6.08 MB) — a 40.6% reduction.
+  - Added unit tests for `LogRingBuffer`, rAF batching, throttled progress updates, and disk-cached manifest reads.
+
 ## v0.1.1 ALPHA — Dec 23, 2026
 
 - Added an **Appearance** section at the top of Settings with a Dark / White / System segmented control (default: System).

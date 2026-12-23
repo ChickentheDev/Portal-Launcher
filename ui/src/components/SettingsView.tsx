@@ -1,21 +1,23 @@
-import { useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { api } from "../api";
-import type { JavaRuntimeInfo, PublicSettings } from "../types";
 import {
   THEME_OPTIONS,
   loadThemePreference,
   setThemePreference,
-  systemPrefersDark,
   type ThemePreference,
 } from "../theme";
+import type { JavaRuntimeInfo, PublicSettings } from "../types";
 
 interface Props {
   settings: PublicSettings | null;
-  onUpdated: (s: PublicSettings) => void;
+  onUpdated: (settings: PublicSettings) => void;
 }
 
-export function SettingsView({ settings, onUpdated }: Props) {
-  const [cfKeyInput, setCfKeyInput] = useState("");
+export default function SettingsView({ settings, onUpdated }: Props) {
+  const [themePref, setThemePref] = useState<ThemePreference>(() =>
+    loadThemePreference()
+  );
+  const [cfKey, setCfKey] = useState("");
   const [javaPath, setJavaPath] = useState(settings?.javaPathOverride ?? "");
   const [defaultMem, setDefaultMem] = useState(
     settings?.defaultMemoryMb ?? 2048
@@ -23,30 +25,8 @@ export function SettingsView({ settings, onUpdated }: Props) {
   const [msClientId, setMsClientId] = useState(settings?.msClientId ?? "");
   const [javas, setJavas] = useState<JavaRuntimeInfo[]>([]);
   const [detecting, setDetecting] = useState(false);
-  const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [theme, setTheme] = useState<ThemePreference>(() => loadThemePreference());
-  const [systemDark, setSystemDark] = useState(() => systemPrefersDark());
-
-  useEffect(() => {
-    if (typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const onChange = () => setSystemDark(mq.matches);
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
-  }, []);
-
-  function handleTheme(next: ThemePreference) {
-    setThemePreference(next);
-    setTheme(next);
-  }
-
-  const themeHint =
-    theme === "system"
-      ? `Following your system appearance (currently ${systemDark ? "Dark" : "White"}).`
-      : theme === "light"
-        ? "Always use the White theme."
-        : "Always use the Dark theme.";
 
   useEffect(() => {
     if (settings) {
@@ -56,20 +36,25 @@ export function SettingsView({ settings, onUpdated }: Props) {
     }
   }, [settings]);
 
+  function handleSelectTheme(next: ThemePreference) {
+    setThemePref(next);
+    setThemePreference(next);
+  }
+
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    setSavedMsg(null);
+    setStatus(null);
     try {
       const updated = await api.saveSettings({
-        curseforgeApiKey: cfKeyInput.trim() || undefined,
+        curseforgeApiKey: cfKey.trim() || undefined,
         javaPathOverride: javaPath,
         defaultMemoryMb: defaultMem,
         msClientId,
       });
       onUpdated(updated);
-      setCfKeyInput("");
-      setSavedMsg("Settings saved (config file written with 0600 permissions).");
+      setCfKey("");
+      setStatus("Settings saved.");
     } catch (err) {
       setError(String(err));
     }
@@ -77,11 +62,11 @@ export function SettingsView({ settings, onUpdated }: Props) {
 
   async function handleClearCfKey() {
     setError(null);
-    setSavedMsg(null);
+    setStatus(null);
     try {
       const updated = await api.saveSettings({ clearCurseforgeKey: true });
       onUpdated(updated);
-      setSavedMsg("Saved CurseForge API key cleared.");
+      setStatus("CurseForge API key cleared from config.");
     } catch (err) {
       setError(String(err));
     }
@@ -89,7 +74,6 @@ export function SettingsView({ settings, onUpdated }: Props) {
 
   async function handleDetectJava() {
     setDetecting(true);
-    setError(null);
     try {
       setJavas(await api.detectJavas());
     } catch (err) {
@@ -100,116 +84,105 @@ export function SettingsView({ settings, onUpdated }: Props) {
   }
 
   return (
-    <div style={{ maxWidth: 640 }}>
-      <div className="header-row">
-        <h1>Settings</h1>
-      </div>
+    <div style={{ maxWidth: 760 }}>
+      {error && <div className="error-banner">{error}</div>}
+      {status && <div className="notice">{status}</div>}
 
-      {error && <div className="error-box">{error}</div>}
-      {savedMsg && <div className="notice-box">{savedMsg}</div>}
-
-      <div className="card" style={{ marginBottom: 16 }}>
-        <div className="row space-between">
-          <h3 id="appearance-heading">Appearance</h3>
-          <div
-            className="segmented"
-            role="radiogroup"
-            aria-labelledby="appearance-heading"
-          >
-            {THEME_OPTIONS.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                role="radio"
-                aria-checked={theme === opt.value}
-                className={`segmented-btn ${theme === opt.value ? "active" : ""}`}
-                onClick={() => handleTheme(opt.value)}
-              >
-                {opt.label}
-              </button>
-            ))}
+      <div className="card" style={{ marginBottom: 12 }}>
+        <h3>Appearance</h3>
+        <div className="row-between">
+          <div>
+            <div style={{ fontWeight: 600 }}>Theme</div>
+            <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+              Choose Dark, White, or follow your system appearance automatically.
+            </div>
+          </div>
+          <div className="segmented" role="radiogroup" aria-label="Theme">
+            {THEME_OPTIONS.map((opt) => {
+              const active = themePref === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  className={`segmented-btn ${active ? "active" : ""}`}
+                  onClick={() => handleSelectTheme(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
           </div>
         </div>
-        <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-          Choose Dark, White, or System. Changes apply immediately and are
-          remembered between launches. {themeHint}
-        </p>
       </div>
 
       <form onSubmit={handleSave}>
-        <div className="card" style={{ marginBottom: 16 }}>
-          <div className="row space-between">
-            <h3>CurseForge API Key</h3>
+        <div className="card" style={{ marginBottom: 12 }}>
+          <h3>CurseForge API Key</h3>
+          <p className="text-secondary" style={{ marginTop: 0, fontSize: 13 }}>
+            Status:{" "}
             {settings?.hasCurseforgeKey ? (
               <span className="badge badge-accent">
-                {settings.curseforgeKeyFromEnv
-                  ? "Configured (ENV)"
-                  : "Configured"}
+                Configured
+                {settings.curseforgeKeyFromEnv ? " (from env)" : " (in config)"}
               </span>
             ) : (
-              <span className="badge badge-warn">Not Set</span>
+              <span className="badge">Not set</span>
             )}
-          </div>
-          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-            CurseForge requires a free API key from{" "}
-            <code>console.curseforge.com</code>. Keys are stored locally with{" "}
-            <code>0600</code> permissions and never logged.
           </p>
-          <div className="row">
+          <div className="field">
+            <label>
+              New API Key (optional; get one at console.curseforge.com)
+            </label>
             <input
               type="password"
-              style={{ flex: 1 }}
-              placeholder={
-                settings?.hasCurseforgeKey
-                  ? "Enter a new key to replace the saved one"
-                  : "Paste your CurseForge API key"
-              }
-              value={cfKeyInput}
-              onChange={(e) => setCfKeyInput(e.target.value)}
+              placeholder="Paste CurseForge API key..."
+              value={cfKey}
+              onChange={(e) => setCfKey(e.target.value)}
             />
-            {settings?.hasCurseforgeKey && !settings.curseforgeKeyFromEnv && (
-              <button
-                type="button"
-                className="btn btn-danger"
-                onClick={handleClearCfKey}
-              >
-                Clear Key
-              </button>
-            )}
           </div>
-        </div>
-
-        <div className="card" style={{ marginBottom: 16 }}>
-          <div className="row space-between">
-            <h3>Java Runtime</h3>
+          {settings?.hasCurseforgeKey && !settings.curseforgeKeyFromEnv && (
             <button
               type="button"
-              className="btn"
+              className="btn btn-danger-ghost btn-sm"
+              onClick={handleClearCfKey}
+            >
+              Clear Stored Key
+            </button>
+          )}
+        </div>
+
+        <div className="card" style={{ marginBottom: 12 }}>
+          <div className="row-between" style={{ marginBottom: 12 }}>
+            <h3 style={{ margin: 0 }}>Java Runtime</h3>
+            <button
+              type="button"
+              className="btn btn-sm"
               onClick={handleDetectJava}
               disabled={detecting}
             >
-              {detecting ? "Detecting..." : "Detect System Java"}
+              {detecting ? "Scanning..." : "Detect System Javas"}
             </button>
           </div>
-          <div className="field" style={{ marginBottom: 0 }}>
+          <div className="field">
             <label>
-              Global Java Path Override (leave blank to auto-download Mojang
-              Java runtimes)
+              Global Java Override (leave blank to auto-download Mojang runtime)
             </label>
             <input
               type="text"
-              placeholder="/usr/lib/jvm/java-21-openjdk/bin/java"
+              placeholder="Auto-detect / Mojang runtime"
               value={javaPath}
               onChange={(e) => setJavaPath(e.target.value)}
             />
           </div>
 
           {javas.length > 0 && (
-            <div className="list" style={{ marginTop: 8 }}>
+            <div className="list" style={{ marginTop: 10 }}>
               {javas.map((j) => (
                 <div className="list-item" key={j.path}>
                   <div>
-                    <div style={{ fontWeight: 500 }}>
+                    <div style={{ fontWeight: 600 }}>
                       Java {j.majorVersion} ({j.version})
                     </div>
                     <div className="muted" style={{ fontSize: 12 }}>
@@ -218,7 +191,7 @@ export function SettingsView({ settings, onUpdated }: Props) {
                   </div>
                   <button
                     type="button"
-                    className="btn"
+                    className="btn btn-sm"
                     onClick={() => setJavaPath(j.path)}
                   >
                     Use
@@ -229,7 +202,7 @@ export function SettingsView({ settings, onUpdated }: Props) {
           )}
         </div>
 
-        <div className="card" style={{ marginBottom: 16 }}>
+        <div className="card" style={{ marginBottom: 14 }}>
           <h3>Defaults &amp; Advanced</h3>
           <div className="field">
             <label>Default Instance Memory: {defaultMem} MB</label>
@@ -255,7 +228,7 @@ export function SettingsView({ settings, onUpdated }: Props) {
           </div>
         </div>
 
-        <button type="submit" className="btn btn-primary">
+        <button type="submit" className="btn btn-primary btn-lg">
           Save Settings
         </button>
       </form>

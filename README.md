@@ -1,18 +1,21 @@
-# Portal Launcher (v0.1.1 ALPHA)
+# Portal Launcher (v0.1.2 ALPHA)
 
 Lightweight Minecraft Java Edition launcher built with **Rust**, **Tauri v2**, and **React (TypeScript + Vite)**, supporting **Linux** and **macOS**.
 
 > **Disclaimer:** Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.
 
-## Latest Update — v0.1.1 ALPHA (Dec 23, 2026)
+## Latest Update — v0.1.2 ALPHA (Dec 23, 2026)
 
-Added appearance theme settings: a new **Appearance** section at the top of **Settings** lets you choose **Dark**, **White**, or **System** (the default). The theme applies immediately, is remembered between launches, and System follows your OS light/dark mode live.
+Redesigned the UI after the Modrinth desktop app layout with a **true neutral black** dark theme (zero blue tint), neutral light theme, and vibrant **orange accent** (`#ff7a1a`). Added a slim left icon rail, a standalone **Browse Mods** view, large rounded instance cards, pill controls, and synced native window background colors. Under the hood, lazy-loaded UI routes, added a 5,000-line rAF-batched log ring buffer, disk-cached Mojang's version manifest with a 30-minute TTL, pooled HTTP connections, moved hashing/ZIP extraction off the async runtime, and cut the release binary size by **40.6%** (9.75 MiB → 5.80 MiB).
 
-Previously (v0.1.0 ALPHA): initial alpha release of Portal Launcher with a testable `launcher-core` Rust library, Tauri v2 desktop shell, and functional React UI ready for visual polish.
+![Portal Launcher — Instances (Dark)](docs/instances-dark.png)
+
+![Portal Launcher — Browse Mods (Light)](docs/browse-light.png)
 
 ## Features
 
-- **Version Manifest & Downloads:** Fetches Mojang `version_manifest_v2.json`, version JSONs, client JARs, OS/arch-filtered libraries (Linux & macOS), legacy native extraction, and asset objects with SHA-1 verification, bounded concurrency, and live progress bars.
+- **Modern Desktop UI & Themes:** Slim icon rail navigation, large rounded instance cards, pill controls, and **Settings → Appearance** with **Dark** (true neutral black + orange accent), **White** (neutral light + orange accent), and **System** (follows OS appearance live, saved before first paint with zero CSS blur).
+- **Version Manifest & Downloads:** Fetches Mojang `version_manifest_v2.json` (with 30-minute disk cache + stale fallback), version JSONs, client JARs, OS/arch-filtered libraries (Linux & macOS), legacy native extraction, and asset objects with SHA-1 verification on `spawn_blocking`, pooled HTTP connections, bounded concurrency, and throttled live progress bars.
 - **Automatic Java Management:** Detects installed system Java runtimes (`JAVA_HOME`, `PATH`, `/usr/lib/jvm`, `/Library/Java/JavaVirtualMachines`) and automatically downloads the required Mojang Java runtime component (`java-runtime-delta`, `java-runtime-gamma`, `jre-legacy`, etc.) for `linux`, `mac-os`, and `mac-os-arm64`.
 - **Isolated Instances:** Create, edit, and delete instances with separate `minecraft/` game directories (`mods/`, `config/`, `saves/`, `logs/`), per-instance RAM allocation, Java path overrides, and extra JVM arguments.
 - **Mod Loaders:**
@@ -22,12 +25,12 @@ Previously (v0.1.0 ALPHA): initial alpha release of Portal Launcher with a testa
   - **NeoForge** (headless installer execution via `java -Djava.awt.headless=true -jar installer.jar --installClient`)
   - **Forge** (headless installer execution via `java -Djava.awt.headless=true -jar installer.jar --installClient`)
 - **Mod Management & Browsing:**
+  - **Standalone Browse Mods View:** Toggle between **Modrinth** and **CurseForge** with debounced search, loader filters, and direct install into any instance.
   - **Modrinth:** Search mods filtered by Minecraft version and loader, inspect compatible versions, and install mods with automatic required-dependency resolution (no API key required).
   - **CurseForge:** Search and install mods via `api.curseforge.com` when a user-supplied API key is configured. Respects files where `downloadUrl` is `null` by displaying *"author disallows third-party download"* with a direct CurseForge link.
-  - **Installed Mods:** List, enable/disable (via `.disabled` suffix rename), and remove installed mods.
-  - **Modpacks:** Core support for importing Modrinth `.mrpack` archives.
-- **Appearance Themes:** Settings → Appearance offers **Dark**, **White**, and **System**. System follows the OS appearance and updates live when it changes; your choice is saved and applied before the window paints, so there is no flash of the wrong theme.
-- **Live Game Logs & Process Control:** Streams JVM `stdout`/`stderr` directly to the UI with a one-click **Kill Process** button.
+  - **Installed Mods:** List, toggle enable/disable (via `.disabled` suffix rename), and remove installed mods.
+  - **Modpacks:** Core support for importing Modrinth `.mrpack` archives with concurrent downloads and non-blocking extraction.
+- **Live Game Logs & Process Control:** Streams JVM `stdout`/`stderr` into a bounded 5,000-line ring buffer batched per animation frame, with a one-click **Stop** button.
 
 ## Platforms
 
@@ -92,17 +95,17 @@ Microsoft sign-in for Minecraft Java Edition requires:
 1. An **Azure AD (Microsoft Entra ID)** app registration with device-code flow enabled.
 2. **Mojang approval** for that application to access the Minecraft Services API (which requires submitting an application form and can take days to weeks).
 
-The full Microsoft OAuth device-code → Xbox Live → XSTS → Minecraft Services flow is scaffolded in `crates/launcher-core/src/auth.rs` behind an optional `msClientId` setting (empty by default). Until an approved Azure Client ID is configured, the **Sign in with Microsoft** button is disabled and you can create and switch between offline profiles (using deterministic Minecraft offline UUID v3).
+The full Microsoft OAuth device-code → Xbox Live → XSTS → Minecraft Services flow is scaffolded in `crates/launcher-core/src/auth.rs` behind an optional `msClientId` setting (empty by default). Until an approved Azure Client ID is configured, offline profiles (using deterministic Minecraft offline UUID v3) work out of the box.
 
-## Known Limitations (v0.1.1 ALPHA)
+## Known Limitations (v0.1.2 ALPHA)
 
 - Microsoft account sign-in requires an approved Azure AD Client ID (offline profiles work today).
 - NeoForge and Forge installation relies on running the official installer JAR headlessly with `--installClient`, which can take ~30–60 seconds on first install.
 - `.mrpack` modpack import is implemented in the backend (`cmd_import_mrpack`), with file-picker UI wiring planned for a follow-up update.
-- UI is intentionally clean and minimal so visual polish can be layered on separately.
 
 ## Changelog
 
+- **v0.1.2 ALPHA (Dec 23, 2026):** Modrinth-style UI redesign with true neutral black dark theme + orange accent (`#ff7a1a`), standalone Browse Mods view, slim icon rail, lazy-loaded UI chunks, 5,000-line rAF-batched log ring buffer, disk-cached version manifest, pooled HTTP client, non-blocking hashing/ZIP extraction, and 40.6% smaller release binary. See [CHANGELOG.md](CHANGELOG.md).
 - **v0.1.1 ALPHA (Dec 23, 2026):** Appearance settings with Dark / White / System themes, persisted across restarts and following the OS theme when set to System. See [CHANGELOG.md](CHANGELOG.md).
 - **v0.1.0 ALPHA (Dec 23, 2026):** Initial Rust + Tauri v2 + React launcher with Vanilla, Fabric, Quilt, NeoForge, Forge, Modrinth, CurseForge, automatic Mojang Java runtimes, offline accounts, and live log streaming. See [CHANGELOG.md](CHANGELOG.md).
 

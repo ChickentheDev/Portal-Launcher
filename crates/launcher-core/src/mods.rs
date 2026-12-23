@@ -847,17 +847,19 @@ pub async fn import_mrpack(
     task_id: &str,
     progress: ProgressCallback,
 ) -> Result<Instance> {
-    let file = std::fs::File::open(mrpack_path)?;
-    let mut archive = zip::ZipArchive::new(file)?;
-
-    let index: MrpackIndex = {
+    let mrpack_buf = mrpack_path.to_path_buf();
+    let index: MrpackIndex = tokio::task::spawn_blocking(move || -> Result<MrpackIndex> {
+        let file = std::fs::File::open(&mrpack_buf)?;
+        let mut archive = zip::ZipArchive::new(file)?;
         let mut idx_entry = archive.by_name("modrinth.index.json").map_err(|_| {
             LauncherError::InvalidInput("Archive is missing modrinth.index.json".into())
         })?;
         let mut raw = String::new();
         std::io::Read::read_to_string(&mut idx_entry, &mut raw)?;
-        serde_json::from_str(&raw)?
-    };
+        Ok(serde_json::from_str(&raw)?)
+    })
+    .await
+    .map_err(|e| LauncherError::Launch(format!("mrpack index task panicked: {e}")))??;
 
     let mc_version = index
         .dependencies
@@ -905,52 +907,80 @@ pub async fn import_mrpack(
         .collect();
 
     let total = client_files.len() as u64;
-    for (idx, mf) in client_files.into_iter().enumerate() {
-        let Some(url) = mf.downloads.first() else {
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut handles = Vec::with_capacity(client_files.len());
+
+    for mf in client_files {
+        let Some(url) = mf.downloads.first().cloned() else {
             continue;
         };
         if mf.path.contains("..") || Path::new(&mf.path).is_absolute() {
             continue;
         }
         let dest = game_dir.join(&mf.path);
-        emit_progress(
-            &progress,
-            task_id,
-            "mrpack",
-            format!("Downloading {}", mf.path),
-            idx as u64,
-            total,
-        );
-        download_file_verified(
-            &client,
-            url,
-            &dest,
-            mf.hashes.get("sha1").map(String::as_str),
-        )
-        .await?;
+        let sha1 = mf.hashes.get("sha1").cloned();
+        let rel_path = mf.path.clone();
+        let client = client.clone();
+        let sem = sem.clone();
+        let done = done.clone();
+        let progress = progress.clone();
+        let task_id = task_id.to_string();
+        handles.push(tokio::spawn(async move {
+            let _permit = sem
+                .acquire_owned()
+                .await
+                .map_err(|_| LauncherError::Launch("mrpack download semaphore closed".into()))?;
+            download_file_verified(&client, &url, &dest, sha1.as_deref()).await?;
+            let count = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            emit_progress(
+                &progress,
+                task_id,
+                "mrpack",
+                format!("Downloaded {rel_path}"),
+                count,
+                total,
+            );
+            Ok::<(), LauncherError>(())
+        }));
     }
 
-    // Extract overrides/ and client-overrides/
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i)?;
-        if entry.is_dir() {
-            continue;
-        }
-        let name = entry.name().to_string();
-        let rel = name
-            .strip_prefix("overrides/")
-            .or_else(|| name.strip_prefix("client-overrides/"));
-        let Some(rel_str) = rel else { continue };
-        if rel_str.is_empty() || rel_str.contains("..") || Path::new(rel_str).is_absolute() {
-            continue;
-        }
-        let out_path = game_dir.join(rel_str);
-        if let Some(parent) = out_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut out_file = std::fs::File::create(&out_path)?;
-        std::io::copy(&mut entry, &mut out_file)?;
+    for handle in handles {
+        handle
+            .await
+            .map_err(|e| LauncherError::Launch(format!("mrpack download task panicked: {e}")))??;
     }
+
+    // Extract overrides/ and client-overrides/ on the blocking pool
+    let mrpack_extract = mrpack_path.to_path_buf();
+    let game_dir_extract = game_dir.clone();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let file = std::fs::File::open(&mrpack_extract)?;
+        let mut archive = zip::ZipArchive::new(file)?;
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i)?;
+            if entry.is_dir() {
+                continue;
+            }
+            let name = entry.name().to_string();
+            let rel = name
+                .strip_prefix("overrides/")
+                .or_else(|| name.strip_prefix("client-overrides/"));
+            let Some(rel_str) = rel else { continue };
+            if rel_str.is_empty() || rel_str.contains("..") || Path::new(rel_str).is_absolute() {
+                continue;
+            }
+            let out_path = game_dir_extract.join(rel_str);
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut out_file = std::fs::File::create(&out_path)?;
+            std::io::copy(&mut entry, &mut out_file)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| LauncherError::Launch(format!("mrpack extract task panicked: {e}")))??;
 
     emit_progress(
         &progress,

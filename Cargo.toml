@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/launcher-core", "src-tauri"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
@@ -27,6 +27,8 @@ futures-util = "0.3"
 urlencoding = "2"
 
 [profile.release]
-lto = "thin"
+opt-level = "s"
+lto = true
 codegen-units = 1
 strip = true
+panic = "abort"

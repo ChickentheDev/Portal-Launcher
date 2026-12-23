@@ -1,6 +1,7 @@
-import { useState } from "react";
+import React, { memo, useCallback, useState } from "react";
 import { api } from "../api";
 import type { PublicAccount, PublicSettings } from "../types";
+import { CheckIcon, PlusIcon, TrashIcon } from "./Icons";
 
 interface Props {
   accounts: PublicAccount[];
@@ -8,18 +9,76 @@ interface Props {
   onChange: (accounts: PublicAccount[]) => void;
 }
 
-export function AccountsView({ accounts, settings, onChange }: Props) {
+const AccountRow = memo(function AccountRow({
+  account,
+  onSetActive,
+  onRemove,
+}: {
+  account: PublicAccount;
+  onSetActive: (id: string) => void;
+  onRemove: (id: string) => void;
+}) {
+  return (
+    <div className="list-item">
+      <div className="row" style={{ gap: 12, minWidth: 0 }}>
+        <div
+          className="account-avatar"
+          style={{ width: 38, height: 38, fontSize: 15 }}
+        >
+          {account.username.slice(0, 1).toUpperCase()}
+        </div>
+        <div style={{ minWidth: 0 }}>
+          <div className="row" style={{ gap: 8 }}>
+            <span style={{ fontWeight: 700, fontSize: 15 }}>
+              {account.username}
+            </span>
+            <span className="badge">{account.kind}</span>
+            {account.active && (
+              <span className="badge badge-accent">
+                <CheckIcon size={11} />
+                Active
+              </span>
+            )}
+          </div>
+          <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+            UUID: <code>{account.uuid}</code>
+          </div>
+        </div>
+      </div>
+
+      <div className="row">
+        {!account.active && (
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => onSetActive(account.id)}
+          >
+            Set Active
+          </button>
+        )}
+        <button
+          type="button"
+          className="btn btn-danger-ghost btn-sm"
+          aria-label={`Remove ${account.username}`}
+          onClick={() => onRemove(account.id)}
+        >
+          <TrashIcon size={14} />
+        </button>
+      </div>
+    </div>
+  );
+});
+
+export default function AccountsView({ accounts, settings, onChange }: Props) {
   const [username, setUsername] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-
-  const msConfigured = Boolean(settings?.msClientId);
+  const [busy, setBusy] = useState(false);
 
   async function handleAddOffline(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
     if (!username.trim()) return;
-    setSubmitting(true);
+    setBusy(true);
     try {
       const updated = await api.addOfflineAccount(username.trim());
       onChange(updated);
@@ -27,121 +86,107 @@ export function AccountsView({ accounts, settings, onChange }: Props) {
     } catch (err) {
       setError(String(err));
     } finally {
-      setSubmitting(false);
+      setBusy(false);
     }
   }
 
-  async function handleSetActive(id: string) {
-    setError(null);
-    try {
-      onChange(await api.setActiveAccount(id));
-    } catch (err) {
-      setError(String(err));
-    }
-  }
+  const handleSetActive = useCallback(
+    async (id: string) => {
+      setError(null);
+      try {
+        onChange(await api.setActiveAccount(id));
+      } catch (err) {
+        setError(String(err));
+      }
+    },
+    [onChange]
+  );
 
-  async function handleRemove(id: string) {
-    setError(null);
-    try {
-      onChange(await api.removeAccount(id));
-    } catch (err) {
-      setError(String(err));
-    }
-  }
+  const handleRemove = useCallback(
+    async (id: string) => {
+      setError(null);
+      try {
+        onChange(await api.removeAccount(id));
+      } catch (err) {
+        setError(String(err));
+      }
+    },
+    [onChange]
+  );
 
   return (
-    <div style={{ maxWidth: 680 }}>
-      <div className="header-row">
-        <h1>Accounts</h1>
+    <div style={{ maxWidth: 760 }}>
+      {error && <div className="error-banner">{error}</div>}
+
+      <div className="card" style={{ marginBottom: 16 }}>
+        <h3>Microsoft Account</h3>
+        {settings?.msClientId ? (
+          <p className="text-secondary" style={{ margin: 0, fontSize: 13 }}>
+            Azure Client ID configured (<code>{settings.msClientId}</code>).
+            Device-code login is ready once Mojang approves your app ID.
+          </p>
+        ) : (
+          <p className="text-secondary" style={{ margin: 0, fontSize: 13 }}>
+            Microsoft sign-in requires a Mojang-approved Azure AD app client ID.
+            Add it in <strong>Settings</strong> when approved, or use an offline
+            profile below for singleplayer and local servers.
+          </p>
+        )}
       </div>
 
-      {error && <div className="error-box">{error}</div>}
-
-      <div className="card" style={{ marginBottom: 18 }}>
-        <h3>Microsoft Account Sign-In</h3>
-        <p className="muted" style={{ margin: 0, lineHeight: 1.5 }}>
-          Microsoft sign-in requires an Azure AD application registration that
-          has been approved by Mojang for the Minecraft Services API. Until an
-          approved Client ID is configured in Settings, use offline profiles
-          below.
-        </p>
-        <div>
-          <button
-            className="btn"
-            disabled={!msConfigured}
-            title={
-              msConfigured
-                ? "Start Microsoft device-code sign-in"
-                : "Requires an Azure AD Client ID approved by Mojang"
-            }
-          >
-            Sign in with Microsoft {msConfigured ? "" : "(Unavailable)"}
-          </button>
-        </div>
-      </div>
-
-      <div className="card" style={{ marginBottom: 18 }}>
+      <form
+        className="card"
+        style={{ marginBottom: 16 }}
+        onSubmit={handleAddOffline}
+      >
         <h3>Add Offline Profile</h3>
-        <form className="row" onSubmit={handleAddOffline}>
+        <div className="row">
           <input
             type="text"
-            style={{ flex: 1 }}
-            placeholder="Minecraft username (1-16 chars, letters/digits/_)"
+            placeholder="Minecraft username (3-16 chars, A-Z, 0-9, _)"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
-            maxLength={16}
+            style={{
+              flex: 1,
+              background: "var(--surface-raised)",
+              border: "1px solid var(--border)",
+              borderRadius: 10,
+              color: "var(--text)",
+              padding: "9px 12px",
+              fontSize: 13,
+            }}
           />
           <button
             type="submit"
             className="btn btn-primary"
-            disabled={submitting}
+            disabled={busy || !username.trim()}
           >
-            Add Offline Profile
+            <PlusIcon size={15} />
+            Add Profile
           </button>
-        </form>
-      </div>
+        </div>
+      </form>
 
-      <h3 style={{ marginBottom: 10 }}>Saved Profiles</h3>
-      {accounts.length === 0 ? (
-        <div className="notice-box muted">
-          No profiles yet. Add an offline profile above to launch the game.
-        </div>
-      ) : (
-        <div className="list">
-          {accounts.map((acc) => (
-            <div className="list-item" key={acc.id}>
-              <div>
-                <div className="row">
-                  <strong>{acc.username}</strong>
-                  <span className="badge">{acc.kind}</span>
-                  {acc.active && (
-                    <span className="badge badge-accent">Active</span>
-                  )}
-                </div>
-                <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-                  UUID: {acc.uuid}
-                </div>
-              </div>
-              <div className="row">
-                {!acc.active && (
-                  <button
-                    className="btn"
-                    onClick={() => handleSetActive(acc.id)}
-                  >
-                    Set Active
-                  </button>
-                )}
-                <button
-                  className="btn btn-danger"
-                  onClick={() => handleRemove(acc.id)}
-                >
-                  Remove
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+      <div className="card">
+        <h3>Saved Profiles ({accounts.length})</h3>
+        {accounts.length === 0 ? (
+          <p className="muted" style={{ margin: 0 }}>
+            No accounts configured yet. Add an offline profile above to launch
+            Minecraft.
+          </p>
+        ) : (
+          <div className="list">
+            {accounts.map((acc) => (
+              <AccountRow
+                key={acc.id}
+                account={acc}
+                onSetActive={handleSetActive}
+                onRemove={handleRemove}
+              />
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

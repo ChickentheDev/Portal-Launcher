@@ -1694,7 +1694,7 @@ dependencies = [
 
 [[package]]
 name = "launcher-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -2335,7 +2335,7 @@ dependencies = [
 
 [[package]]
 name = "portal-launcher"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "launcher-core",

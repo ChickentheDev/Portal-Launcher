@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { api, formatBytes, formatDownloads } from "../api";
+import React, { memo, useCallback, useEffect, useRef, useState } from "react";
+import { api, formatBytes } from "../api";
 import type {
   InstalledMod,
   Instance,
@@ -8,6 +8,18 @@ import type {
   ModVersionSummary,
   PublicSettings,
 } from "../types";
+import { useDebouncedValue } from "../utils/perf";
+import { ModResultRow } from "./BrowseModsView";
+import {
+  ArrowLeftIcon,
+  PackageIcon,
+  PlayIcon,
+  SearchIcon,
+  SlidersIcon,
+  StopIcon,
+  TerminalIcon,
+  TrashIcon,
+} from "./Icons";
 
 interface Props {
   instance: Instance;
@@ -22,9 +34,54 @@ interface Props {
   onDeleted: () => void;
 }
 
-type Tab = "mods" | "logs" | "settings";
+type Tab = "content" | "logs" | "settings";
 
-export function InstanceDetail({
+const InstalledModRow = memo(function InstalledModRow({
+  mod,
+  onToggle,
+  onRemove,
+}: {
+  mod: InstalledMod;
+  onToggle: (m: InstalledMod) => void;
+  onRemove: (m: InstalledMod) => void;
+}) {
+  return (
+    <div className={`installed-row ${mod.enabled ? "" : "disabled"}`}>
+      <div style={{ minWidth: 0 }}>
+        <div style={{ fontWeight: 600, fontSize: 14 }}>
+          {mod.name ?? mod.fileName}
+        </div>
+        <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+          {mod.fileName} · {formatBytes(mod.sizeBytes)}
+          {mod.source ? ` · ${mod.source}` : ""}
+        </div>
+      </div>
+
+      <div className="row">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={mod.enabled}
+          aria-label={`${mod.enabled ? "Disable" : "Enable"} ${mod.name ?? mod.fileName}`}
+          className={`switch ${mod.enabled ? "on" : ""}`}
+          onClick={() => onToggle(mod)}
+        >
+          <span className="switch-knob" />
+        </button>
+        <button
+          type="button"
+          className="btn btn-danger-ghost btn-sm"
+          aria-label={`Remove ${mod.name ?? mod.fileName}`}
+          onClick={() => onRemove(mod)}
+        >
+          <TrashIcon size={14} />
+        </button>
+      </div>
+    </div>
+  );
+});
+
+export default function InstanceDetail({
   instance,
   isRunning,
   logs,
@@ -36,18 +93,17 @@ export function InstanceDetail({
   onUpdated,
   onDeleted,
 }: Props) {
-  const [tab, setTab] = useState<Tab>("mods");
+  const [tab, setTab] = useState<Tab>("content");
   const [installedMods, setInstalledMods] = useState<InstalledMod[]>([]);
+  const [showFindMods, setShowFindMods] = useState(false);
   const [modSource, setModSource] = useState<ModSource>("modrinth");
   const [searchQuery, setSearchQuery] = useState("");
+  const debouncedQuery = useDebouncedValue(searchQuery, 300);
   const [searchResults, setSearchResults] = useState<ModSearchResult[]>([]);
   const [searching, setSearching] = useState(false);
-  const [expandedProjectId, setExpandedProjectId] = useState<string | null>(
-    null
-  );
-  const [projectVersions, setProjectVersions] = useState<ModVersionSummary[]>(
-    []
-  );
+  const [expandedProjectId, setExpandedProjectId] = useState<string | null>(null);
+  const [projectVersions, setProjectVersions] = useState<ModVersionSummary[]>([]);
+  const [loadingVersions, setLoadingVersions] = useState(false);
   const [installingId, setInstallingId] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -58,6 +114,8 @@ export function InstanceDetail({
   const [editJava, setEditJava] = useState(instance.javaPath ?? "");
   const [editJvmArgs, setEditJvmArgs] = useState(instance.jvmArgs.join(" "));
 
+  const logBoxRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
     setEditName(instance.name);
     setEditMemory(instance.memoryMb);
@@ -65,6 +123,44 @@ export function InstanceDetail({
     setEditJvmArgs(instance.jvmArgs.join(" "));
     refreshInstalledMods();
   }, [instance.id]);
+
+  useEffect(() => {
+    if (tab === "logs" && logBoxRef.current) {
+      logBoxRef.current.scrollTop = logBoxRef.current.scrollHeight;
+    }
+  }, [tab, logs.length]);
+
+  useEffect(() => {
+    if (!showFindMods) return;
+    let cancelled = false;
+    setError(null);
+    setSearching(true);
+    setExpandedProjectId(null);
+
+    api
+      .searchMods(
+        modSource,
+        debouncedQuery,
+        instance.mcVersion,
+        instance.loader === "vanilla" ? undefined : instance.loader
+      )
+      .then((res) => {
+        if (!cancelled) setSearchResults(res);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(String(err));
+          setSearchResults([]);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setSearching(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showFindMods, modSource, debouncedQuery, instance.mcVersion, instance.loader]);
 
   async function refreshInstalledMods() {
     try {
@@ -75,96 +171,82 @@ export function InstanceDetail({
     }
   }
 
-  async function handleToggleMod(mod: InstalledMod) {
-    setError(null);
-    try {
-      const updated = await api.toggleMod(
-        instance.id,
-        mod.fileName,
-        !mod.enabled
-      );
-      setInstalledMods(updated);
-    } catch (e) {
-      setError(String(e));
-    }
-  }
+  const handleToggleMod = useCallback(
+    async (mod: InstalledMod) => {
+      setError(null);
+      try {
+        const updated = await api.toggleMod(instance.id, mod.fileName, !mod.enabled);
+        setInstalledMods(updated);
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    [instance.id]
+  );
 
-  async function handleRemoveMod(mod: InstalledMod) {
-    setError(null);
-    try {
-      const updated = await api.removeMod(instance.id, mod.fileName);
-      setInstalledMods(updated);
-    } catch (e) {
-      setError(String(e));
-    }
-  }
+  const handleRemoveMod = useCallback(
+    async (mod: InstalledMod) => {
+      setError(null);
+      try {
+        const updated = await api.removeMod(instance.id, mod.fileName);
+        setInstalledMods(updated);
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    [instance.id]
+  );
 
-  async function handleSearch(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    setStatusMsg(null);
-    setSearching(true);
-    setExpandedProjectId(null);
-    try {
-      const results = await api.searchMods(
-        modSource,
-        searchQuery,
-        instance.mcVersion,
-        instance.loader === "vanilla" ? undefined : instance.loader
-      );
-      setSearchResults(results);
-    } catch (err) {
-      setError(String(err));
-      setSearchResults([]);
-    } finally {
-      setSearching(false);
-    }
-  }
+  const handleLoadVersions = useCallback(
+    async (mod: ModSearchResult) => {
+      setError(null);
+      if (expandedProjectId === mod.id) {
+        setExpandedProjectId(null);
+        return;
+      }
+      setExpandedProjectId(mod.id);
+      setProjectVersions([]);
+      setLoadingVersions(true);
+      try {
+        const versions = await api.getModVersions(
+          mod.source,
+          mod.id,
+          instance.mcVersion,
+          instance.loader === "vanilla" ? undefined : instance.loader
+        );
+        setProjectVersions(versions);
+      } catch (err) {
+        setError(String(err));
+      } finally {
+        setLoadingVersions(false);
+      }
+    },
+    [expandedProjectId, instance.mcVersion, instance.loader]
+  );
 
-  async function handleLoadVersions(mod: ModSearchResult) {
-    setError(null);
-    if (expandedProjectId === mod.id) {
-      setExpandedProjectId(null);
-      return;
-    }
-    setExpandedProjectId(mod.id);
-    setProjectVersions([]);
-    try {
-      const versions = await api.getModVersions(
-        mod.source,
-        mod.id,
-        instance.mcVersion,
-        instance.loader === "vanilla" ? undefined : instance.loader
-      );
-      setProjectVersions(versions);
-    } catch (err) {
-      setError(String(err));
-    }
-  }
-
-  async function handleInstallVersion(
-    mod: ModSearchResult,
-    ver: ModVersionSummary
-  ) {
-    setError(null);
-    setStatusMsg(null);
-    setInstallingId(ver.id);
-    try {
-      const files = await api.installMod(
-        instance.id,
-        mod.source,
-        mod.id,
-        ver.id,
-        mod.title
-      );
-      setStatusMsg(`Installed ${files.join(", ")}`);
-      await refreshInstalledMods();
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setInstallingId(null);
-    }
-  }
+  const handleInstallVersion = useCallback(
+    async (mod: ModSearchResult, ver: ModVersionSummary) => {
+      setError(null);
+      setStatusMsg(null);
+      setInstallingId(ver.id);
+      try {
+        const files = await api.installMod(
+          instance.id,
+          mod.source,
+          mod.id,
+          ver.id,
+          mod.title
+        );
+        setStatusMsg(`Installed: ${files.join(", ")}`);
+        await refreshInstalledMods();
+      } catch (err) {
+        setError(String(err));
+      } finally {
+        setInstallingId(null);
+      }
+    },
+    [instance.id]
+  );
 
   async function handleSaveSettings(e: React.FormEvent) {
     e.preventDefault();
@@ -173,13 +255,12 @@ export function InstanceDetail({
     try {
       const updated = await api.updateInstance({
         id: instance.id,
-        name: editName.trim(),
+        name: editName.trim() || instance.name,
         memoryMb: editMemory,
-        javaPath: editJava.trim() || null,
-        jvmArgs: editJvmArgs
-          .split(/\s+/)
-          .map((s) => s.trim())
-          .filter(Boolean),
+        javaPath: editJava.trim() ? editJava.trim() : null,
+        jvmArgs: editJvmArgs.trim()
+          ? editJvmArgs.trim().split(/\s+/)
+          : [],
       });
       onUpdated(updated);
       setStatusMsg("Instance settings saved.");
@@ -189,7 +270,9 @@ export function InstanceDetail({
   }
 
   async function handleDelete() {
-    setError(null);
+    if (!window.confirm(`Delete instance "${instance.name}" and its files?`)) {
+      return;
+    }
     try {
       await api.deleteInstance(instance.id);
       onDeleted();
@@ -198,265 +281,239 @@ export function InstanceDetail({
     }
   }
 
-  const cfDisabled =
-    modSource === "curseforge" && !(settings?.hasCurseforgeKey ?? false);
+  const loaderInitial = instance.loader.slice(0, 1).toUpperCase();
 
   return (
     <div>
-      <div className="header-row">
-        <div className="row">
-          <button className="btn" onClick={onBack}>
-            ← Back
+      {error && <div className="error-banner">{error}</div>}
+      {statusMsg && <div className="notice">{statusMsg}</div>}
+
+      <div className="detail-header-card">
+        <div className="detail-header-left">
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={onBack}
+            aria-label="Back to Instances"
+          >
+            <ArrowLeftIcon size={16} />
           </button>
-          <div>
-            <h1>{instance.name}</h1>
-            <div className="row" style={{ marginTop: 4 }}>
+
+          <div className="loader-avatar lg">{loaderInitial}</div>
+
+          <div style={{ minWidth: 0 }}>
+            <h2 className="detail-title">{instance.name}</h2>
+            <div className="instance-card-badges" style={{ marginTop: 6 }}>
               <span className="badge badge-accent">{instance.loader}</span>
-              <span className="badge">{instance.mcVersion}</span>
+              <span className="badge">MC {instance.mcVersion}</span>
               {instance.loaderVersion && (
-                <span className="muted" style={{ fontSize: 12 }}>
-                  loader {instance.loaderVersion}
+                <span className="badge">{instance.loaderVersion}</span>
+              )}
+              <span className="badge">{instance.memoryMb} MB RAM</span>
+              {isRunning && (
+                <span className="badge badge-running">
+                  <span className="status-dot" />
+                  Running
                 </span>
               )}
-              <span className="muted" style={{ fontSize: 12 }}>
-                {instance.memoryMb} MB RAM
-              </span>
             </div>
           </div>
         </div>
 
         <div className="row">
           {isRunning ? (
-            <button className="btn btn-danger" onClick={onKill}>
-              Kill Process
+            <button
+              type="button"
+              className="btn btn-danger btn-lg"
+              onClick={onKill}
+            >
+              <StopIcon size={15} />
+              Stop
             </button>
           ) : (
-            <button className="btn btn-primary" onClick={onPlay}>
-              ▶ Play
+            <button
+              type="button"
+              className="btn btn-primary btn-lg"
+              onClick={onPlay}
+            >
+              <PlayIcon size={15} />
+              Play
             </button>
           )}
         </div>
       </div>
 
-      <div className="tabs">
+      <div className="detail-tabs" role="tablist">
         <button
-          className={`tab ${tab === "mods" ? "active" : ""}`}
-          onClick={() => setTab("mods")}
+          type="button"
+          role="tab"
+          aria-selected={tab === "content"}
+          className={`tab-pill ${tab === "content" ? "active" : ""}`}
+          onClick={() => setTab("content")}
         >
-          Mods ({installedMods.length})
+          <PackageIcon size={15} />
+          Content ({installedMods.length})
         </button>
         <button
-          className={`tab ${tab === "logs" ? "active" : ""}`}
+          type="button"
+          role="tab"
+          aria-selected={tab === "logs"}
+          className={`tab-pill ${tab === "logs" ? "active" : ""}`}
           onClick={() => setTab("logs")}
         >
+          <TerminalIcon size={15} />
           Logs ({logs.length})
         </button>
         <button
-          className={`tab ${tab === "settings" ? "active" : ""}`}
+          type="button"
+          role="tab"
+          aria-selected={tab === "settings"}
+          className={`tab-pill ${tab === "settings" ? "active" : ""}`}
           onClick={() => setTab("settings")}
         >
+          <SlidersIcon size={15} />
           Settings
         </button>
       </div>
 
-      {error && <div className="error-box">{error}</div>}
-      {statusMsg && <div className="notice-box">{statusMsg}</div>}
+      {tab === "content" && (
+        <div>
+          <div className="row-between" style={{ marginBottom: 14 }}>
+            <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700 }}>
+              Installed Mods ({installedMods.length})
+            </h3>
+            <button
+              type="button"
+              className={showFindMods ? "btn btn-sm" : "btn btn-primary btn-sm"}
+              onClick={() => setShowFindMods((v) => !v)}
+            >
+              {showFindMods ? "Close Mod Browser" : "+ Add Content"}
+            </button>
+          </div>
 
-      {tab === "mods" && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 22 }}>
-          <section>
-            <h3 style={{ marginBottom: 10 }}>Installed Mods</h3>
-            {installedMods.length === 0 ? (
-              <div className="notice-box muted">
-                No mods installed in this instance yet. Search Modrinth or
-                CurseForge below to install mods.
-              </div>
-            ) : (
-              <div className="list">
-                {installedMods.map((mod) => (
-                  <div className="list-item" key={mod.fileName}>
-                    <div>
-                      <div style={{ fontWeight: 600 }}>
-                        {mod.name ?? mod.fileName}
-                      </div>
-                      <div className="muted" style={{ fontSize: 12 }}>
-                        {mod.fileName} · {formatBytes(mod.sizeBytes)}
-                        {mod.source ? ` · ${mod.source}` : ""}
-                      </div>
-                    </div>
-                    <div className="row">
-                      <button
-                        className="btn"
-                        onClick={() => handleToggleMod(mod)}
-                      >
-                        {mod.enabled ? "Disable" : "Enable"}
-                      </button>
-                      <button
-                        className="btn btn-danger"
-                        onClick={() => handleRemoveMod(mod)}
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section>
-            <div className="row space-between" style={{ marginBottom: 10 }}>
-              <h3>Browse Mods</h3>
-              <div className="row">
-                <button
-                  className={`btn ${modSource === "modrinth" ? "btn-primary" : ""}`}
-                  onClick={() => {
-                    setModSource("modrinth");
-                    setSearchResults([]);
-                  }}
-                >
-                  Modrinth
-                </button>
-                <button
-                  className={`btn ${modSource === "curseforge" ? "btn-primary" : ""}`}
-                  onClick={() => {
-                    setModSource("curseforge");
-                    setSearchResults([]);
-                  }}
-                >
-                  CurseForge
-                </button>
-              </div>
-            </div>
-
-            {cfDisabled && (
-              <div className="notice-box">
-                CurseForge browsing is disabled because no CurseForge API key is
-                configured. Add your key on the <strong>Settings</strong> page
-                (or set the <code>CURSEFORGE_API_KEY</code> environment
-                variable).
-              </div>
-            )}
-
-            <form className="row" onSubmit={handleSearch} style={{ marginBottom: 14 }}>
-              <input
-                type="text"
-                style={{ flex: 1 }}
-                placeholder={`Search ${modSource} mods for ${instance.mcVersion} (${instance.loader})...`}
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                disabled={cfDisabled}
-              />
-              <button
-                type="submit"
-                className="btn btn-primary"
-                disabled={searching || cfDisabled}
-              >
-                {searching ? "Searching..." : "Search"}
-              </button>
-            </form>
-
-            <div className="list">
-              {searchResults.map((mod) => (
-                <div
-                  className="card"
-                  key={`${mod.source}-${mod.id}`}
-                  style={{ gap: 8 }}
-                >
-                  <div className="row space-between">
-                    <div>
-                      <div style={{ fontWeight: 600, fontSize: 15 }}>
-                        {mod.title}
-                      </div>
-                      <div className="muted" style={{ fontSize: 12 }}>
-                        by {mod.author || "unknown"} ·{" "}
-                        {formatDownloads(mod.downloads)} downloads
-                      </div>
-                    </div>
-                    <button
-                      className="btn"
-                      onClick={() => handleLoadVersions(mod)}
-                    >
-                      {expandedProjectId === mod.id ? "Hide Versions" : "Versions"}
-                    </button>
-                  </div>
-                  <div className="muted" style={{ fontSize: 13 }}>
-                    {mod.description}
-                  </div>
-
-                  {expandedProjectId === mod.id && (
-                    <div className="list" style={{ marginTop: 6 }}>
-                      {projectVersions.length === 0 ? (
-                        <div className="muted" style={{ fontSize: 12 }}>
-                          No compatible versions found for {instance.mcVersion} (
-                          {instance.loader}).
-                        </div>
-                      ) : (
-                        projectVersions.slice(0, 8).map((ver) => (
-                          <div className="list-item" key={ver.id}>
-                            <div>
-                              <div style={{ fontWeight: 500 }}>{ver.name}</div>
-                              <div className="muted" style={{ fontSize: 12 }}>
-                                {ver.fileName}
-                              </div>
-                            </div>
-                            {ver.downloadUrl ? (
-                              <button
-                                className="btn btn-primary"
-                                disabled={installingId === ver.id}
-                                onClick={() => handleInstallVersion(mod, ver)}
-                              >
-                                {installingId === ver.id
-                                  ? "Installing..."
-                                  : "Install"}
-                              </button>
-                            ) : (
-                              <div className="muted" style={{ fontSize: 12 }}>
-                                Author disallows third-party download{" "}
-                                {ver.webUrl && (
-                                  <a
-                                    href={ver.webUrl}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    style={{ color: "var(--accent)" }}
-                                  >
-                                    (Open on CurseForge)
-                                  </a>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  )}
+          {showFindMods && (
+            <div className="card" style={{ marginBottom: 18 }}>
+              <div className="toolbar-row" style={{ marginBottom: 12 }}>
+                <div className="pill-group">
+                  <button
+                    type="button"
+                    className={`pill ${modSource === "modrinth" ? "active" : ""}`}
+                    onClick={() => setModSource("modrinth")}
+                  >
+                    Modrinth
+                  </button>
+                  <button
+                    type="button"
+                    className={`pill ${modSource === "curseforge" ? "active" : ""}`}
+                    onClick={() => setModSource("curseforge")}
+                  >
+                    CurseForge
+                  </button>
                 </div>
+
+                <div className="search-box">
+                  <span className="search-box-icon">
+                    <SearchIcon size={15} />
+                  </span>
+                  <input
+                    type="text"
+                    placeholder={`Search ${modSource} for MC ${instance.mcVersion}...`}
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              {modSource === "curseforge" && !settings?.hasCurseforgeKey && (
+                <div className="notice">
+                  Add a CurseForge API key in <strong>Settings</strong> or set{" "}
+                  <code>CURSEFORGE_API_KEY</code>.
+                </div>
+              )}
+
+              {searching ? (
+                <div className="muted" style={{ fontSize: 13 }}>
+                  Searching...
+                </div>
+              ) : searchResults.length === 0 ? (
+                <div className="muted" style={{ fontSize: 13 }}>
+                  No matching mods found.
+                </div>
+              ) : (
+                <div className="mod-list">
+                  {searchResults.map((mod) => (
+                    <ModResultRow
+                      key={`${mod.source}-${mod.id}`}
+                      mod={mod}
+                      expanded={expandedProjectId === mod.id}
+                      versions={expandedProjectId === mod.id ? projectVersions : []}
+                      loadingVersions={
+                        expandedProjectId === mod.id && loadingVersions
+                      }
+                      installingId={installingId}
+                      canInstall
+                      onToggleVersions={handleLoadVersions}
+                      onInstall={handleInstallVersion}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {installedMods.length === 0 ? (
+            <div className="empty-state">
+              <h3>No mods installed yet</h3>
+              <p className="muted" style={{ margin: "0 0 14px" }}>
+                Click &ldquo;+ Add Content&rdquo; above or visit the Browse tab to install mods.
+              </p>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setShowFindMods(true)}
+              >
+                + Add Content
+              </button>
+            </div>
+          ) : (
+            <div className="mod-list">
+              {installedMods.map((mod) => (
+                <InstalledModRow
+                  key={mod.fileName}
+                  mod={mod}
+                  onToggle={handleToggleMod}
+                  onRemove={handleRemoveMod}
+                />
               ))}
             </div>
-          </section>
+          )}
         </div>
       )}
 
       {tab === "logs" && (
-        <div>
-          <div className="row space-between" style={{ marginBottom: 10 }}>
-            <span className="muted">
-              Live stdout / stderr from the Minecraft JVM process
-            </span>
-            <button className="btn" onClick={onClearLogs}>
+        <div className="card">
+          <div className="row-between" style={{ marginBottom: 12 }}>
+            <div>
+              <h3 style={{ margin: 0 }}>Game Output</h3>
+              <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                Showing last {logs.length} lines (ring buffer capped at 5,000)
+              </div>
+            </div>
+            <button type="button" className="btn btn-sm" onClick={onClearLogs}>
               Clear Logs
             </button>
           </div>
-          <div className="log-box">
+          <div className="log-box" ref={logBoxRef}>
             {logs.length === 0
-              ? "No logs yet. Click Play to launch this instance."
+              ? "No game output yet. Click Play to launch this instance."
               : logs.join("\n")}
           </div>
         </div>
       )}
 
       {tab === "settings" && (
-        <form onSubmit={handleSaveSettings} style={{ maxWidth: 520 }}>
+        <form className="card" onSubmit={handleSaveSettings}>
+          <h3>Instance Settings</h3>
           <div className="field">
             <label>Instance Name</label>
             <input
@@ -466,21 +523,21 @@ export function InstanceDetail({
             />
           </div>
           <div className="field">
-            <label>Memory (MB): {editMemory}</label>
+            <label>Allocated Memory: {editMemory} MB</label>
             <input
               type="range"
-              min={1024}
+              min={512}
               max={16384}
-              step={512}
+              step={256}
               value={editMemory}
               onChange={(e) => setEditMemory(Number(e.target.value))}
             />
           </div>
           <div className="field">
-            <label>Per-instance Java Path Override (optional)</label>
+            <label>Java Path Override (leave blank to auto-detect)</label>
             <input
               type="text"
-              placeholder="Leave blank to use global/automatic Java"
+              placeholder="/usr/lib/jvm/java-21/bin/java"
               value={editJava}
               onChange={(e) => setEditJava(e.target.value)}
             />
@@ -494,16 +551,17 @@ export function InstanceDetail({
               onChange={(e) => setEditJvmArgs(e.target.value)}
             />
           </div>
-          <div className="row space-between" style={{ marginTop: 18 }}>
-            <button
-              type="button"
-              className="btn btn-danger"
-              onClick={handleDelete}
-            >
-              Delete Instance
-            </button>
+          <div className="row-between" style={{ marginTop: 18 }}>
             <button type="submit" className="btn btn-primary">
               Save Changes
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger-ghost"
+              onClick={handleDelete}
+            >
+              <TrashIcon size={14} />
+              Delete Instance
             </button>
           </div>
         </form>

@@ -17,10 +17,58 @@ import type {
   VersionManifest,
 } from "./types";
 
+const MANIFEST_MEMORY_TTL_MS = 10 * 60 * 1000;
+let manifestCache: { data: VersionManifest; fetchedAt: number } | null = null;
+let manifestInFlight: Promise<VersionManifest> | null = null;
+const loaderVersionsCache = new Map<string, LoaderVersionInfo[]>();
+
+export function clearApiCaches(): void {
+  manifestCache = null;
+  manifestInFlight = null;
+  loaderVersionsCache.clear();
+}
+
 export const api = {
-  getVersionManifest: () => invoke<VersionManifest>("get_version_manifest"),
-  getLoaderVersions: (loader: ModLoader, mcVersion: string) =>
-    invoke<LoaderVersionInfo[]>("get_loader_versions", { loader, mcVersion }),
+  getVersionManifest: async (forceRefresh = false): Promise<VersionManifest> => {
+    const now = Date.now();
+    if (
+      !forceRefresh &&
+      manifestCache &&
+      now - manifestCache.fetchedAt < MANIFEST_MEMORY_TTL_MS
+    ) {
+      return manifestCache.data;
+    }
+    if (!forceRefresh && manifestInFlight) {
+      return manifestInFlight;
+    }
+    manifestInFlight = invoke<VersionManifest>("get_version_manifest")
+      .then((data) => {
+        manifestCache = { data, fetchedAt: Date.now() };
+        return data;
+      })
+      .finally(() => {
+        manifestInFlight = null;
+      });
+    return manifestInFlight;
+  },
+
+  getLoaderVersions: async (
+    loader: ModLoader,
+    mcVersion: string
+  ): Promise<LoaderVersionInfo[]> => {
+    const key = `${loader}:${mcVersion}`;
+    const cached = loaderVersionsCache.get(key);
+    if (cached) return cached;
+    const versions = await invoke<LoaderVersionInfo[]>("get_loader_versions", {
+      loader,
+      mcVersion,
+    });
+    loaderVersionsCache.set(key, versions);
+    return versions;
+  },
+
+  setWindowBackground: (theme: "dark" | "light") =>
+    invoke<void>("cmd_set_window_background", { theme }).catch(() => {}),
 
   listInstances: () => invoke<Instance[]>("cmd_list_instances"),
   createInstance: (req: {
@@ -123,13 +171,13 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function formatDownloads(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return String(n);
+export function formatDownloads(count: number): string {
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
+  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}K`;
+  return String(count);
 }
 
 export function progressPercent(current: number, total: number): number {
   if (total <= 0) return 0;
-  return Math.min(100, Math.round((current / total) * 100));
+  return Math.max(0, Math.min(100, Math.round((current / total) * 100)));
 }

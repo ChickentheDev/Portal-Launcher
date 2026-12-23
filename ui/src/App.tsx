@@ -1,33 +1,175 @@
-import { useEffect, useState } from "react";
-import { api, progressPercent } from "./api";
-import { AccountsView } from "./components/AccountsView";
-import { CreateInstanceModal } from "./components/CreateInstanceModal";
-import { InstanceDetail } from "./components/InstanceDetail";
-import { SettingsView } from "./components/SettingsView";
+import {
+  Suspense,
+  lazy,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { api } from "./api";
+import {
+  CompassIcon,
+  HomeIcon,
+  PlayIcon,
+  PlusIcon,
+  PortalLogoIcon,
+  SearchIcon,
+  SettingsIcon,
+  StopIcon,
+  UserIcon,
+} from "./components/Icons";
 import type {
   Instance,
+  ModLoader,
   ProgressEvent,
   PublicAccount,
   PublicSettings,
 } from "./types";
+import {
+  DEFAULT_LOG_CAPACITY,
+  LogRingBuffer,
+  createRafBatcher,
+  createThrottledUpdater,
+} from "./utils/perf";
 
-type Page = "instances" | "accounts" | "settings";
+const InstanceDetail = lazy(() => import("./components/InstanceDetail"));
+const BrowseModsView = lazy(() => import("./components/BrowseModsView"));
+const AccountsView = lazy(() => import("./components/AccountsView"));
+const SettingsView = lazy(() => import("./components/SettingsView"));
+const CreateInstanceModal = lazy(
+  () => import("./components/CreateInstanceModal")
+);
 
-export default function App() {
+type Page = "instances" | "browse" | "accounts" | "settings";
+
+const LOADER_FILTERS: Array<{ value: "all" | ModLoader; label: string }> = [
+  { value: "all", label: "All" },
+  { value: "fabric", label: "Fabric" },
+  { value: "neoforge", label: "NeoForge" },
+  { value: "quilt", label: "Quilt" },
+  { value: "forge", label: "Forge" },
+  { value: "vanilla", label: "Vanilla" },
+];
+
+const InstanceCard = memo(function InstanceCard({
+  inst,
+  isRunning,
+  onSelect,
+  onPlay,
+  onKill,
+}: {
+  inst: Instance;
+  isRunning: boolean;
+  onSelect: (id: string) => void;
+  onPlay: (id: string) => void;
+  onKill: (id: string) => void;
+}) {
+  const initial = inst.loader.slice(0, 1).toUpperCase();
+  return (
+    <div
+      className="instance-card"
+      onClick={() => onSelect(inst.id)}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect(inst.id);
+        }
+      }}
+    >
+      <div className="instance-card-top">
+        <div className="loader-avatar">{initial}</div>
+        <div className="instance-card-info">
+          <div className="instance-card-title">{inst.name}</div>
+          <div className="instance-card-badges">
+            <span className="badge badge-accent">{inst.loader}</span>
+            <span className="badge">MC {inst.mcVersion}</span>
+            {isRunning && (
+              <span className="badge badge-running">
+                <span className="status-dot" />
+                Running
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div
+        className="instance-card-footer"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="instance-meta-text">{inst.memoryMb} MB RAM</div>
+        {isRunning ? (
+          <button
+            type="button"
+            className="btn btn-danger btn-sm"
+            onClick={() => onKill(inst.id)}
+          >
+            <StopIcon size={13} />
+            Stop
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => onPlay(inst.id)}
+          >
+            <PlayIcon size={13} />
+            Play
+          </button>
+        )}
+      </div>
+    </div>
+  );
+});
+
+export function App() {
   const [page, setPage] = useState<Page>("instances");
   const [instances, setInstances] = useState<Instance[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [runningIds, setRunningIds] = useState<Set<string>>(new Set());
-  const [logsByInstance, setLogsByInstance] = useState<
-    Record<string, string[]>
-  >({});
   const [accounts, setAccounts] = useState<PublicAccount[]>([]);
   const [settings, setSettings] = useState<PublicSettings | null>(null);
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
-  const [globalError, setGlobalError] = useState<string | null>(null);
+
+  // Instances filter state
+  const [instanceQuery, setInstanceQuery] = useState("");
+  const [loaderFilter, setLoaderFilter] = useState<"all" | ModLoader>("all");
+
+  // Bounded 5,000-line ring buffers per instance + version counter for cheap renders
+  const logBuffersRef = useRef<Map<string, LogRingBuffer>>(new Map());
+  const [logRevision, setLogRevision] = useState(0);
+
+  const selectedInstance = useMemo(
+    () => instances.find((i) => i.id === selectedId) ?? null,
+    [instances, selectedId]
+  );
+
+  const activeAccount = useMemo(
+    () => accounts.find((a) => a.active) ?? null,
+    [accounts]
+  );
+
+  const filteredInstances = useMemo(() => {
+    const q = instanceQuery.trim().toLowerCase();
+    return instances.filter((inst) => {
+      if (loaderFilter !== "all" && inst.loader !== loaderFilter) return false;
+      if (!q) return true;
+      return (
+        inst.name.toLowerCase().includes(q) ||
+        inst.mcVersion.toLowerCase().includes(q) ||
+        inst.loader.toLowerCase().includes(q)
+      );
+    });
+  }, [instances, instanceQuery, loaderFilter]);
 
   useEffect(() => {
+    let alive = true;
     Promise.all([
       api.listInstances(),
       api.listAccounts(),
@@ -35,37 +177,58 @@ export default function App() {
       api.listRunningInstances(),
     ])
       .then(([insts, accs, cfg, running]) => {
+        if (!alive) return;
         setInstances(insts);
         setAccounts(accs);
         setSettings(cfg);
         setRunningIds(new Set(running));
       })
-      .catch((e) => setGlobalError(String(e)));
+      .catch((e) => {
+        if (alive) setError(String(e));
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
-    const unlisteners: Array<() => void> = [];
+  useEffect(() => {
+    let unlistenProgress: (() => void) | undefined;
+    let unlistenLog: (() => void) | undefined;
+    let unlistenExit: (() => void) | undefined;
+
+    const progressThrottle = createThrottledUpdater<ProgressEvent | null>(
+      (ev) => setProgress(ev),
+      100
+    );
+
+    const logBatcher = createRafBatcher<{ instanceId: string; line: string }>(
+      (batch) => {
+        const map = logBuffersRef.current;
+        for (let i = 0; i < batch.length; i++) {
+          const { instanceId, line } = batch[i];
+          let buf = map.get(instanceId);
+          if (!buf) {
+            buf = new LogRingBuffer(DEFAULT_LOG_CAPACITY);
+            map.set(instanceId, buf);
+          }
+          buf.push(line);
+        }
+        setLogRevision((r) => r + 1);
+      }
+    );
+
     api
       .onProgress((ev) => {
-        setProgress(ev);
-        if (ev.total > 0 && ev.current >= ev.total) {
-          setTimeout(() => {
-            setProgress((cur) => (cur?.taskId === ev.taskId ? null : cur));
-          }, 1800);
-        }
+        const finished = ev.total > 0 && ev.current >= ev.total;
+        progressThrottle.push(ev, finished);
       })
-      .then((u) => unlisteners.push(u));
+      .then((u) => (unlistenProgress = u));
 
     api
       .onGameLog((ev) => {
-        setLogsByInstance((prev) => {
-          const existing = prev[ev.instanceId] ?? [];
-          const next =
-            existing.length > 2000
-              ? [...existing.slice(-1500), ev.line]
-              : [...existing, ev.line];
-          return { ...prev, [ev.instanceId]: next };
-        });
+        logBatcher.push(ev);
       })
-      .then((u) => unlisteners.push(u));
+      .then((u) => (unlistenLog = u));
 
     api
       .onGameExit((ev) => {
@@ -74,254 +237,354 @@ export default function App() {
           next.delete(ev.instanceId);
           return next;
         });
-        setLogsByInstance((prev) => ({
-          ...prev,
-          [ev.instanceId]: [
-            ...(prev[ev.instanceId] ?? []),
-            `[Portal Launcher] Game process exited (code: ${ev.code ?? "terminated"})`,
-          ],
-        }));
+        logBatcher.push({
+          instanceId: ev.instanceId,
+          line: `[Portal Launcher] Game exited with code ${ev.code ?? "signal"}`,
+        });
       })
-      .then((u) => unlisteners.push(u));
+      .then((u) => (unlistenExit = u));
 
     return () => {
-      for (const u of unlisteners) u();
+      progressThrottle.dispose();
+      logBatcher.dispose();
+      unlistenProgress?.();
+      unlistenLog?.();
+      unlistenExit?.();
     };
   }, []);
 
-  const selectedInstance =
-    instances.find((i) => i.id === selectedId) ?? null;
-  const activeAccount = accounts.find((a) => a.active) ?? accounts[0] ?? null;
-
-  async function handlePlay(instanceId: string) {
-    setGlobalError(null);
-    setLogsByInstance((prev) => ({
-      ...prev,
-      [instanceId]: [
-        ...(prev[instanceId] ?? []),
-        "[Portal Launcher] Preparing launch...",
-      ],
-    }));
+  const handlePlay = useCallback(async (instanceId: string) => {
+    setError(null);
     try {
-      await api.launchInstance(instanceId);
       setRunningIds((prev) => new Set(prev).add(instanceId));
-    } catch (err) {
-      setGlobalError(String(err));
+      await api.launchInstance(instanceId);
+      setProgress(null);
+    } catch (e) {
+      setRunningIds((prev) => {
+        const next = new Set(prev);
+        next.delete(instanceId);
+        return next;
+      });
+      setError(String(e));
     }
-  }
+  }, []);
 
-  async function handleKill(instanceId: string) {
-    setGlobalError(null);
+  const handleKill = useCallback(async (instanceId: string) => {
     try {
       await api.killInstance(instanceId);
-    } catch (err) {
-      setGlobalError(String(err));
+    } catch (e) {
+      setError(String(e));
     }
-  }
+  }, []);
+
+  const selectedLogs = useMemo(() => {
+    if (!selectedId) return [];
+    const buf = logBuffersRef.current.get(selectedId);
+    return buf ? buf.toArray() : [];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId, logRevision]);
+
+  const handleClearLogs = useCallback(() => {
+    if (!selectedId) return;
+    logBuffersRef.current.get(selectedId)?.clear();
+    setLogRevision((r) => r + 1);
+  }, [selectedId]);
+
+  const pct =
+    progress && progress.total > 0
+      ? Math.min(100, Math.round((progress.current / progress.total) * 100))
+      : 0;
 
   return (
-    <div className="layout">
-      <aside className="sidebar">
-        <div className="brand">
-          <span className="brand-dot" />
-          Portal Launcher
-        </div>
-
+    <div className="app-shell">
+      <aside className="icon-rail" aria-label="Primary navigation">
         <button
-          className={`nav-btn ${page === "instances" ? "active" : ""}`}
+          type="button"
+          className="rail-brand"
+          title="Portal Launcher — Instances"
+          aria-label="Portal Launcher Home"
           onClick={() => {
             setPage("instances");
             setSelectedId(null);
           }}
         >
-          Instances
-        </button>
-        <button
-          className={`nav-btn ${page === "accounts" ? "active" : ""}`}
-          onClick={() => setPage("accounts")}
-        >
-          Accounts
-        </button>
-        <button
-          className={`nav-btn ${page === "settings" ? "active" : ""}`}
-          onClick={() => setPage("settings")}
-        >
-          Settings
+          <PortalLogoIcon size={24} />
         </button>
 
-        <div className="sidebar-footer">
-          <div>
-            Account:{" "}
-            <strong style={{ color: "var(--text)" }}>
-              {activeAccount ? activeAccount.username : "None"}
-            </strong>
-          </div>
-          <div style={{ marginTop: 4 }}>v0.1.1 ALPHA</div>
-        </div>
+        <nav className="rail-nav">
+          <button
+            type="button"
+            className={`rail-btn ${page === "instances" ? "active" : ""}`}
+            title="Instances"
+            aria-label="Instances"
+            onClick={() => {
+              setPage("instances");
+              setSelectedId(null);
+            }}
+          >
+            <HomeIcon size={20} />
+          </button>
+
+          <button
+            type="button"
+            className={`rail-btn ${page === "browse" ? "active" : ""}`}
+            title="Browse Mods"
+            aria-label="Browse Mods"
+            onClick={() => setPage("browse")}
+          >
+            <CompassIcon size={20} />
+          </button>
+
+          <button
+            type="button"
+            className={`rail-btn ${page === "accounts" ? "active" : ""}`}
+            title="Accounts"
+            aria-label="Accounts"
+            onClick={() => setPage("accounts")}
+          >
+            <UserIcon size={20} />
+          </button>
+
+          <button
+            type="button"
+            className={`rail-btn ${page === "settings" ? "active" : ""}`}
+            title="Settings"
+            aria-label="Settings"
+            onClick={() => setPage("settings")}
+          >
+            <SettingsIcon size={20} />
+          </button>
+        </nav>
+
+        <div className="rail-spacer" />
+
+        <button
+          type="button"
+          className="rail-create-btn"
+          title="New Instance"
+          aria-label="New Instance"
+          onClick={() => setShowCreate(true)}
+        >
+          <PlusIcon size={20} />
+        </button>
+        <div className="rail-version">v0.1.2</div>
       </aside>
 
-      <main className="main">
+      <main className="main-area">
+        <header className="topbar">
+          <div className="topbar-left">
+            {page === "instances" && selectedInstance ? (
+              <h1 className="topbar-title">
+                <button
+                  type="button"
+                  className="topbar-crumb-link"
+                  onClick={() => setSelectedId(null)}
+                >
+                  Instances
+                </button>
+                <span className="topbar-crumb-sep"> / </span>
+                <span>{selectedInstance.name}</span>
+              </h1>
+            ) : (
+              <h1 className="topbar-title">
+                {page === "instances" && "Instances"}
+                {page === "browse" && "Browse Mods"}
+                {page === "accounts" && "Accounts"}
+                {page === "settings" && "Settings"}
+              </h1>
+            )}
+          </div>
+
+          <div className="topbar-right">
+            <button
+              type="button"
+              className="account-pill"
+              onClick={() => setPage("accounts")}
+              title="Manage Accounts"
+            >
+              <span className="account-avatar">
+                {activeAccount
+                  ? activeAccount.username.slice(0, 1).toUpperCase()
+                  : "?"}
+              </span>
+              <span>
+                {activeAccount ? activeAccount.username : "No Account"}
+              </span>
+            </button>
+
+            {page === "instances" && !selectedInstance && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setShowCreate(true)}
+              >
+                <PlusIcon size={15} />
+                New Instance
+              </button>
+            )}
+          </div>
+        </header>
+
         {progress && (
           <div className="progress-banner">
             <div className="progress-meta">
               <span>
-                [{progress.stage}] {progress.message}
+                <strong>{progress.stage}</strong> · {progress.message}
               </span>
               <span>
-                {progress.current}/{progress.total} (
-                {progressPercent(progress.current, progress.total)}%)
+                {progress.current}/{progress.total} ({pct}%)
               </span>
             </div>
-            <div className="progress-track">
+            <div className="progress-bar">
               <div
-                className="progress-fill"
-                style={{
-                  width: `${progressPercent(progress.current, progress.total)}%`,
-                }}
+                className="progress-bar-fill"
+                style={{ width: `${pct}%` }}
               />
             </div>
           </div>
         )}
 
         <div className="content">
-          {globalError && (
-            <div className="error-box">
-              {globalError}
-              <button
-                className="btn"
-                style={{ marginLeft: 12, padding: "2px 8px" }}
-                onClick={() => setGlobalError(null)}
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
+          <div className="content-inner">
+            {error && <div className="error-banner">{error}</div>}
 
-          {page === "instances" && !selectedInstance && (
-            <div>
-              <div className="header-row">
-                <h1>Instances</h1>
-                <button
-                  className="btn btn-primary"
-                  onClick={() => setShowCreate(true)}
-                >
-                  + New Instance
-                </button>
-              </div>
+            {page === "instances" && !selectedInstance && (
+              <div>
+                <div className="toolbar-row">
+                  <div className="search-box">
+                    <span className="search-box-icon">
+                      <SearchIcon size={15} />
+                    </span>
+                    <input
+                      type="text"
+                      placeholder="Filter instances by name, version, or loader..."
+                      value={instanceQuery}
+                      onChange={(e) => setInstanceQuery(e.target.value)}
+                    />
+                  </div>
 
-              {instances.length === 0 ? (
-                <div className="notice-box muted">
-                  No instances yet. Click <strong>+ New Instance</strong> to
-                  create a Vanilla, Fabric, Quilt, NeoForge, or Forge profile.
-                </div>
-              ) : (
-                <div className="card-grid">
-                  {instances.map((inst) => {
-                    const running = runningIds.has(inst.id);
-                    return (
-                      <div
-                        className="card card-clickable"
-                        key={inst.id}
-                        onClick={() => setSelectedId(inst.id)}
+                  <div className="pill-group" aria-label="Filter by loader">
+                    {LOADER_FILTERS.map((f) => (
+                      <button
+                        key={f.value}
+                        type="button"
+                        className={`pill ${loaderFilter === f.value ? "active" : ""}`}
+                        onClick={() => setLoaderFilter(f.value)}
                       >
-                        <div className="row space-between">
-                          <strong>{inst.name}</strong>
-                          <span className="badge badge-accent">
-                            {inst.loader}
-                          </span>
-                        </div>
-                        <div className="muted" style={{ fontSize: 12 }}>
-                          Minecraft {inst.mcVersion} · {inst.memoryMb} MB
-                        </div>
-                        <div
-                          className="row"
-                          style={{ marginTop: 6 }}
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          {running ? (
-                            <button
-                              className="btn btn-danger"
-                              onClick={() => handleKill(inst.id)}
-                            >
-                              Kill
-                            </button>
-                          ) : (
-                            <button
-                              className="btn btn-primary"
-                              onClick={() => handlePlay(inst.id)}
-                            >
-                              ▶ Play
-                            </button>
-                          )}
-                          <button
-                            className="btn"
-                            onClick={() => setSelectedId(inst.id)}
-                          >
-                            Manage
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
+
+                {instances.length === 0 ? (
+                  <div className="empty-state">
+                    <h3>No instances yet</h3>
+                    <p className="muted" style={{ margin: "0 0 16px" }}>
+                      Create your first Minecraft instance with Fabric, Quilt,
+                      NeoForge, Forge, or Vanilla.
+                    </p>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => setShowCreate(true)}
+                    >
+                      <PlusIcon size={15} />
+                      Create Instance
+                    </button>
+                  </div>
+                ) : filteredInstances.length === 0 ? (
+                  <div className="empty-state">
+                    <h3>No matching instances</h3>
+                    <p className="muted" style={{ margin: 0 }}>
+                      Clear your search or loader filter to see all{" "}
+                      {instances.length} instances.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="instance-grid">
+                    {filteredInstances.map((inst) => (
+                      <InstanceCard
+                        key={inst.id}
+                        inst={inst}
+                        isRunning={runningIds.has(inst.id)}
+                        onSelect={setSelectedId}
+                        onPlay={handlePlay}
+                        onKill={handleKill}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <Suspense
+              fallback={<div className="suspense-fallback">Loading view...</div>}
+            >
+              {page === "instances" && selectedInstance && (
+                <InstanceDetail
+                  instance={selectedInstance}
+                  isRunning={runningIds.has(selectedInstance.id)}
+                  logs={selectedLogs}
+                  settings={settings}
+                  onBack={() => setSelectedId(null)}
+                  onPlay={() => handlePlay(selectedInstance.id)}
+                  onKill={() => handleKill(selectedInstance.id)}
+                  onClearLogs={handleClearLogs}
+                  onUpdated={(updated) =>
+                    setInstances((prev) =>
+                      prev.map((i) => (i.id === updated.id ? updated : i))
+                    )
+                  }
+                  onDeleted={() => {
+                    setInstances((prev) =>
+                      prev.filter((i) => i.id !== selectedInstance.id)
+                    );
+                    setSelectedId(null);
+                  }}
+                />
               )}
-            </div>
-          )}
 
-          {page === "instances" && selectedInstance && (
-            <InstanceDetail
-              instance={selectedInstance}
-              isRunning={runningIds.has(selectedInstance.id)}
-              logs={logsByInstance[selectedInstance.id] ?? []}
-              settings={settings}
-              onBack={() => setSelectedId(null)}
-              onPlay={() => handlePlay(selectedInstance.id)}
-              onKill={() => handleKill(selectedInstance.id)}
-              onClearLogs={() =>
-                setLogsByInstance((prev) => ({
-                  ...prev,
-                  [selectedInstance.id]: [],
-                }))
-              }
-              onUpdated={(updated) =>
-                setInstances((prev) =>
-                  prev.map((i) => (i.id === updated.id ? updated : i))
-                )
-              }
-              onDeleted={() => {
-                setInstances((prev) =>
-                  prev.filter((i) => i.id !== selectedInstance.id)
-                );
-                setSelectedId(null);
-              }}
-            />
-          )}
+              {page === "browse" && (
+                <BrowseModsView
+                  instances={instances}
+                  settings={settings}
+                  initialInstanceId={selectedId}
+                />
+              )}
 
-          {page === "accounts" && (
-            <AccountsView
-              accounts={accounts}
-              settings={settings}
-              onChange={setAccounts}
-            />
-          )}
+              {page === "accounts" && (
+                <AccountsView
+                  accounts={accounts}
+                  settings={settings}
+                  onChange={setAccounts}
+                />
+              )}
 
-          {page === "settings" && (
-            <SettingsView settings={settings} onUpdated={setSettings} />
-          )}
+              {page === "settings" && (
+                <SettingsView settings={settings} onUpdated={setSettings} />
+              )}
+            </Suspense>
+          </div>
         </div>
       </main>
 
       {showCreate && (
-        <CreateInstanceModal
-          defaultMemoryMb={settings?.defaultMemoryMb ?? 2048}
-          onClose={() => setShowCreate(false)}
-          onCreated={(created) => {
-            setInstances((prev) => [created, ...prev]);
-            setShowCreate(false);
-            setSelectedId(created.id);
-          }}
-        />
+        <Suspense fallback={null}>
+          <CreateInstanceModal
+            defaultMemoryMb={settings?.defaultMemoryMb ?? 2048}
+            onClose={() => setShowCreate(false)}
+            onCreated={(created) => {
+              setInstances((prev) => [created, ...prev]);
+              setShowCreate(false);
+              setPage("instances");
+              setSelectedId(created.id);
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );
 }
+
+export default App;

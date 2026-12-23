@@ -373,6 +373,9 @@ pub fn filter_libraries_for_platform(libraries: &[Library], platform: Platform) 
         .collect()
 }
 
+/// Default TTL for the on-disk Mojang version manifest cache (30 minutes).
+pub const MANIFEST_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
 pub async fn fetch_version_manifest() -> Result<VersionManifest> {
     let client = http_client()?;
     let resp = client
@@ -381,6 +384,55 @@ pub async fn fetch_version_manifest() -> Result<VersionManifest> {
         .await?
         .error_for_status()?;
     Ok(resp.json().await?)
+}
+
+/// Fetches Mojang's version manifest using an on-disk cache with TTL.
+/// Falls back to a stale cache if the network request fails.
+pub async fn fetch_version_manifest_cached(
+    paths: &LauncherPaths,
+    ttl: std::time::Duration,
+) -> Result<VersionManifest> {
+    let cache_path = paths.versions_dir().join("version_manifest_v2.json");
+    let mut stale_cached: Option<VersionManifest> = None;
+
+    if let Ok(meta) = tokio::fs::metadata(&cache_path).await {
+        let is_fresh = meta
+            .modified()
+            .ok()
+            .and_then(|m| m.elapsed().ok())
+            .map(|age| age < ttl)
+            .unwrap_or(false);
+        if let Ok(raw) = tokio::fs::read_to_string(&cache_path).await {
+            if let Ok(parsed) = serde_json::from_str::<VersionManifest>(&raw) {
+                if is_fresh {
+                    return Ok(parsed);
+                }
+                stale_cached = Some(parsed);
+            }
+        }
+    }
+
+    match fetch_version_manifest().await {
+        Ok(manifest) => {
+            if let Some(parent) = cache_path.parent() {
+                let _ = tokio::fs::create_dir_all(parent).await;
+            }
+            if let Ok(serialized) = serde_json::to_string(&manifest) {
+                let tmp = cache_path.with_extension("json.part");
+                if tokio::fs::write(&tmp, serialized).await.is_ok() {
+                    let _ = tokio::fs::rename(&tmp, &cache_path).await;
+                }
+            }
+            Ok(manifest)
+        }
+        Err(err) => {
+            if let Some(cached) = stale_cached {
+                Ok(cached)
+            } else {
+                Err(err)
+            }
+        }
+    }
 }
 
 pub async fn fetch_version_detail(
@@ -398,7 +450,7 @@ pub async fn fetch_version_detail(
         }
     }
 
-    let manifest = fetch_version_manifest().await?;
+    let manifest = fetch_version_manifest_cached(paths, MANIFEST_CACHE_TTL).await?;
     let entry = manifest
         .versions
         .into_iter()
@@ -512,14 +564,20 @@ pub async fn ensure_version_installed(
     )
     .await?;
 
-    // Extract legacy natives if present
+    // Extract legacy natives on the blocking pool so async workers are not stalled
     if !native_jars.is_empty() {
         tokio::fs::create_dir_all(natives_dir).await?;
-        for (jar_path, excludes) in native_jars {
-            if jar_path.exists() {
-                extract_native_jar(&jar_path, natives_dir, &excludes)?;
+        let dest = natives_dir.to_path_buf();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            for (jar_path, excludes) in native_jars {
+                if jar_path.exists() {
+                    extract_native_jar(&jar_path, &dest, &excludes)?;
+                }
             }
-        }
+            Ok(())
+        })
+        .await
+        .map_err(|e| LauncherError::Launch(format!("Native extraction task panicked: {e}")))??;
     }
 
     // 3. Asset index + objects
@@ -764,5 +822,32 @@ mod tests {
             mac_names,
             vec!["com.example:common:1.0", "com.example:mac-only:1.0"]
         );
+    }
+
+    #[tokio::test]
+    async fn cached_manifest_returns_fresh_disk_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = LauncherPaths::from_root(dir.path());
+        paths.ensure_dirs().unwrap();
+        let cache_path = paths.versions_dir().join("version_manifest_v2.json");
+        let fixture = r#"{
+            "latest": { "release": "1.21.4", "snapshot": "24w51a" },
+            "versions": [
+                {
+                    "id": "1.21.4",
+                    "type": "release",
+                    "url": "https://example.invalid/1.21.4.json",
+                    "time": "2026-01-01T00:00:00+00:00",
+                    "releaseTime": "2026-01-01T00:00:00+00:00"
+                }
+            ]
+        }"#;
+        std::fs::write(&cache_path, fixture).unwrap();
+
+        let manifest = fetch_version_manifest_cached(&paths, std::time::Duration::from_secs(300))
+            .await
+            .unwrap();
+        assert_eq!(manifest.latest.release, "1.21.4");
+        assert_eq!(manifest.versions.len(), 1);
     }
 }
