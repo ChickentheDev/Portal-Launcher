@@ -1,0 +1,22 @@
+# Rust
+target/
+**/*.rs.bk
+
+# Node / UI
+node_modules/
+ui/node_modules/
+dist/
+ui/dist/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Logs / Temp
+*.log
+/tmp/
+src-tauri/gen/

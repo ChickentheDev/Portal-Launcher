@@ -1,0 +1,28 @@
+[package]
+name = "launcher-core"
+description = "Core Minecraft Java launcher library for Portal Launcher"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+sha1.workspace = true
+md-5.workspace = true
+hex.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+zip.workspace = true
+log.workspace = true
+futures-util.workspace = true
+urlencoding.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
